@@ -116,6 +116,13 @@
   .field .hint{ font-size:11px; color:var(--dim); margin-top:4px; }
   .dlg-actions{ display:flex; justify-content:flex-end; gap:8px; padding-top:4px; }
   .preview-name{ font-size:11px; color:var(--accent); margin-top:4px; font-family:monospace; }
+  .sort-btn{
+    background:var(--panel-2); color:var(--dim); border:1px solid var(--line);
+    padding:5px 10px; border-radius:var(--radius); cursor:pointer; font-size:11px; font-weight:500;
+    white-space:nowrap; transition:all .12s;
+  }
+  .sort-btn:hover{ border-color:var(--accent); color:var(--text); }
+  .sort-btn.active{ background:var(--accent-dim); color:#eafff9; border-color:var(--accent); }
   .no-fs-warning{
     background:rgba(192,96,79,.1); border:1px solid var(--danger); border-radius:8px;
     padding:14px 16px; font-size:13px; color:var(--danger); line-height:1.6; margin-bottom:16px;
@@ -143,8 +150,17 @@
       <div class="sub" id="panelSub">Create or select a folder on the left</div>
     </div>
     <div class="btn-row">
+      <div id="sortControls" style="display:none; align-items:center; gap:6px;">
+        <span style="font-size:12px;color:var(--dim);">Sort:</span>
+        <button class="sort-btn active" data-sort="date-desc" title="Newest date first, _1 at top">📅 Newest</button>
+        <button class="sort-btn" data-sort="date-asc" title="Oldest date first">📅 Oldest</button>
+        <button class="sort-btn" data-sort="num-asc" title="Counter 1→N"># 1→N</button>
+        <button class="sort-btn" data-sort="num-desc" title="Counter N→1"># N→1</button>
+        <button class="sort-btn" data-sort="name-asc" title="Name A→Z">🔤 A→Z</button>
+        <button class="sort-btn" data-sort="size-asc" title="Smallest first">⚖ ↑</button>
+        <button class="sort-btn" data-sort="size-desc" title="Largest first">⚖ ↓</button>
+      </div>
       <button class="btn secondary" id="btnZip" disabled>⬇ Download .zip</button>
-      <button class="btn danger" id="btnDeleteFolder" disabled>🗑 Delete folder</button>
     </div>
   </div>
 
@@ -209,7 +225,6 @@ const folderListEl   = $('folderList');
 const btnNewFolder   = $('btnNewFolder');
 const btnAssignRoot  = $('btnAssignRoot');
 const btnZip         = $('btnZip');
-const btnDeleteFolder= $('btnDeleteFolder');
 const dropzone       = $('dropzone');
 const fileInput      = $('fileInput');
 const grid           = $('grid');
@@ -255,6 +270,56 @@ function saveMeta(folderName, meta){
   try{ localStorage.setItem(metaKey(folderName), JSON.stringify(meta)); }catch(_){}
 }
 
+// ─── Sort state ─────────────────────────────────────────────
+let currentSort = 'date-desc'; // default: newest date first, counter asc within date
+
+// Parse a sortable date string from a folder name like "11-28-26" or "11-28-2026"
+function parseFolderDate(name){
+  // MM-DD-YYYY or MM-DD-YY anywhere in name
+  let m = name.match(/(\d{2})-(\d{2})-(\d{4})/);
+  if(m) return `${m[3]}-${m[1]}-${m[2]}`; // YYYY-MM-DD
+  m = name.match(/(\d{2})-(\d{2})-(\d{2})/);
+  if(m) return `20${m[3]}-${m[1]}-${m[2]}`; // 20YY-MM-DD
+  return null;
+}
+
+// Parse date and counter from filename like PREFIX_MM-DD-YY_N.jpg
+function parseFilename(name){
+  // Try PREFIX_MM-DD-YY_N pattern
+  const m = name.match(/_(\d{2})-(\d{2})-(\d{2})_(\d+)\.jpg$/i);
+  if(m){
+    const [,mm,dd,yy,n] = m;
+    // Build sortable date: 20YY-MM-DD
+    const dateStr = `20${yy}-${mm}-${dd}`;
+    return { dateStr, counter: parseInt(n,10), hasPattern: true };
+  }
+  // Fallback: no pattern, sort by raw name
+  return { dateStr: '0000-00-00', counter: 0, hasPattern: false };
+}
+
+function sortFiles(files){
+  const parsed = files.map(f => ({ ...f, ...parseFilename(f.name) }));
+  switch(currentSort){
+    case 'num-asc':
+      // Primary: date asc, secondary: counter asc — so _1 always first within same date
+      return parsed.sort((a,b) => a.dateStr.localeCompare(b.dateStr) || a.counter - b.counter);
+    case 'num-desc':
+      return parsed.sort((a,b) => b.dateStr.localeCompare(a.dateStr) || b.counter - a.counter);
+    case 'date-asc':
+      return parsed.sort((a,b) => a.dateStr.localeCompare(b.dateStr) || a.counter - b.counter);
+    case 'date-desc':
+      return parsed.sort((a,b) => b.dateStr.localeCompare(a.dateStr) || a.counter - b.counter);
+    case 'name-asc':
+      return parsed.sort((a,b) => a.name.localeCompare(b.name));
+    case 'size-asc':
+      return parsed.sort((a,b) => a.size - b.size);
+    case 'size-desc':
+      return parsed.sort((a,b) => b.size - a.size);
+    default:
+      return parsed;
+  }
+}
+
 function buildFileName(prefix, counter){
   return `${prefix}_${todayStamp()}_${counter}.jpg`;
 }
@@ -280,6 +345,16 @@ if(!supportsFS()){
   btnAssignRoot.disabled = true;
 }
 
+// ─── Sort buttons ────────────────────────────────────────────
+document.querySelectorAll('.sort-btn').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    currentSort = btn.dataset.sort;
+    document.querySelectorAll('.sort-btn').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    await renderGrid();
+  });
+});
+
 // ─── Assign root folder ─────────────────────────────────────
 btnAssignRoot.addEventListener('click', async () => {
   if(!supportsFS()){ toast('Use Chrome or Edge on desktop.'); return; }
@@ -293,7 +368,7 @@ btnAssignRoot.addEventListener('click', async () => {
     panelSub.textContent = 'Create or select a folder on the left';
     dropzone.style.display = 'none';
     btnZip.disabled = true;
-    btnDeleteFolder.disabled = true;
+    $('sortControls').style.display = 'none';
     grid.innerHTML = '';
     emptyState.style.display = 'none';
     await refreshFolderList();
@@ -315,6 +390,14 @@ async function refreshFolderList(){
       folders.push({ name, handle, prefix: meta.prefix, counter: meta.counter });
     }
   }
+
+  // Sort folders newest first — parse any date-like pattern in folder name
+  folders.sort((a, b) => {
+    const dateA = parseFolderDate(a.name);
+    const dateB = parseFolderDate(b.name);
+    if(dateA && dateB) return dateB.localeCompare(dateA); // newest first
+    return a.name.localeCompare(b.name); // fallback alphabetical
+  });
 
   if(folders.length === 0){
     folderListEl.innerHTML = '<div style="padding:8px 10px;color:var(--dim);font-size:12px;">No folders yet — create one.</div>';
@@ -398,8 +481,8 @@ async function selectFolder(f){
   panelSub.textContent   = `Prefix: ${activeFolder.prefix}  •  Next file: ${buildFileName(activeFolder.prefix, activeFolder.counter)}  •  Max 100 KB per image`;
   dropzone.style.display = 'block';
   $('dropHint').textContent = `Files saved as ${activeFolder.prefix}_MM-DD-YY_N.jpg, compressed to ≤ 100 KB`;
-  btnZip.disabled          = false;
-  btnDeleteFolder.disabled = false;
+  btnZip.disabled = false;
+  $('sortControls').style.display = 'flex';
   highlightActive();
   await renderGrid();
 }
@@ -498,39 +581,53 @@ async function handleFiles(files){
 
   progressLabel.textContent = `✓ Done — ${done} image(s) saved`;
   panelSub.textContent = `Prefix: ${activeFolder.prefix}  •  Next file: ${buildFileName(activeFolder.prefix, activeFolder.counter)}  •  Max 100 KB per image`;
+  $('sortControls').style.display = 'flex';
   setTimeout(() => { progressWrap.style.display='none'; progressBar.style.width='0%'; }, 1800);
   await renderGrid();
 }
 
 // ─── Render grid ────────────────────────────────────────────
 async function renderGrid(){
-  grid.innerHTML   = '';
+  grid.innerHTML = '';
   emptyState.style.display = 'none';
   if(!activeFolder) return;
 
-  let count = 0;
+  // 1. Collect all image files first
+  const fileList = [];
   for await (const [name, handle] of activeFolder.handle.entries()){
     if(handle.kind !== 'file') continue;
     const file = await handle.getFile();
     if(!file.type.startsWith('image/')) continue;
-    count++;
-    const url    = URL.createObjectURL(file);
-    const sizeKb = Math.round(file.size/1024);
+    fileList.push({ name, file, size: file.size });
+  }
+
+  if(fileList.length === 0){
+    emptyState.style.display = 'block';
+    emptyState.querySelector('h3').textContent  = 'No images yet';
+    emptyState.querySelector('div').textContent = "Drop or upload images above — they'll be compressed to ≤100 KB and saved here.";
+    return;
+  }
+
+  // 2. Sort — sortFiles handles all ordering correctly
+  const sorted = sortFiles(fileList);
+
+  // 3. Render in sorted order
+  for(const item of sorted){
+    const url    = URL.createObjectURL(item.file);
+    const sizeKb = Math.round(item.size/1024);
+    const parsed = parseFilename(item.name);
     const card   = document.createElement('div');
     card.className = 'card';
     card.innerHTML = `
       <img src="${url}" loading="lazy">
       <div class="meta">
-        <div class="fn" title="${name}">${name}</div>
-        <span class="sizebadge ${file.size<=MAX_BYTES?'ok':'big'}">${sizeKb} KB</span>
+        <div class="fn" title="${item.name}">${item.name}</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-top:3px;">
+          <span class="sizebadge ${item.size<=MAX_BYTES?'ok':'big'}">${sizeKb} KB</span>
+          ${parsed.hasPattern ? `<span style="font-size:10px;color:var(--dim);">${parsed.dateStr}</span>` : ''}
+        </div>
       </div>`;
     grid.appendChild(card);
-  }
-
-  if(count===0){
-    emptyState.style.display = 'block';
-    emptyState.querySelector('h3').textContent  = 'No images yet';
-    emptyState.querySelector('div').textContent = 'Drop or upload images above — they\'ll be compressed to ≤100 KB and saved here.';
   }
 }
 
@@ -552,27 +649,7 @@ btnZip.addEventListener('click', async () => {
   toast('Zip downloaded');
 });
 
-// ─── Delete folder ──────────────────────────────────────────
-btnDeleteFolder.addEventListener('click', async () => {
-  if(!activeFolder) return;
-  if(!confirm(`Delete folder "${activeFolder.name}" and all images inside? This cannot be undone.`)) return;
-  try{
-    await rootHandle.removeEntry(activeFolder.name, { recursive:true });
-    localStorage.removeItem(metaKey(activeFolder.name));
-    toast(`Deleted "${activeFolder.name}"`);
-    activeFolder = null;
-    panelTitle.textContent = 'No folder selected';
-    panelSub.textContent   = 'Create or select a folder on the left';
-    dropzone.style.display = 'none';
-    btnZip.disabled          = true;
-    btnDeleteFolder.disabled = true;
-    grid.innerHTML           = '';
-    emptyState.style.display = 'block';
-    await refreshFolderList();
-  }catch(e){
-    toast('Could not delete: ' + e.message);
-  }
-});
+
 </script>
 </body>
 </html>
